@@ -45,6 +45,7 @@ const formatUpdateDate = (dateString) => {
 };
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
 
 const isPriceRecent = (dateString) => {
   if (!dateString) return false;
@@ -53,10 +54,18 @@ const isPriceRecent = (dateString) => {
   return (Date.now() - d.getTime()) <= SEVEN_DAYS_MS;
 };
 
+const isPriceVisible = (dateString) => {
+  if (!dateString) return false;
+  const d = new Date(dateString);
+  if (isNaN(d.getTime())) return false;
+  return (Date.now() - d.getTime()) <= THIRTY_DAYS_MS;
+};
+
 const sortPricesByRecencyAndAmount = (pricesList) => {
   const recent = [];
   const reference = [];
   pricesList.forEach(p => {
+    if (!isPriceVisible(p.updatedAt)) return;
     if (isPriceRecent(p.updatedAt)) {
       recent.push(p);
     } else {
@@ -491,9 +500,7 @@ function App() {
             });
 
             if (foundExisting) {
-              if (!foundExisting.sortedPrices.some(ep => ep.pharmacy.id === pharmacyId)) {
-                 foundExisting.sortedPrices.push(newPriceObj);
-              }
+              foundExisting.sortedPrices.push(newPriceObj);
             } else {
               existingGrouped[key] = {
                 id: 'live-' + Math.random().toString(36).substr(2, 9),
@@ -512,12 +519,16 @@ function App() {
         }
         
         const merged = Object.values(existingGrouped).map(product => {
-          // Deduplicar precios por farmacia, manteniendo el mejor precio (menor)
+          // Deduplicar precios visibles (<= 30 días) por farmacia, priorizando recientes y luego menor precio
           const uniquePrices = {};
           product.sortedPrices.forEach(p => {
+             if (!isPriceVisible(p.updatedAt)) return;
              // Normalizar el ID de la farmacia para evitar duplicados por guiones o espacios
              const pid = p.pharmacy.id.toLowerCase().replace('-', '_');
-             if (!uniquePrices[pid] || uniquePrices[pid].price > p.price) {
+             const existing = uniquePrices[pid];
+             const pRecent = isPriceRecent(p.updatedAt);
+             const existingRecent = existing ? isPriceRecent(existing.updatedAt) : false;
+             if (!existing || (pRecent && !existingRecent) || (pRecent === existingRecent && existing.price > p.price)) {
                  uniquePrices[pid] = { ...p, pharmacy: { ...p.pharmacy, id: pid, class: pid } };
              }
           });
@@ -526,6 +537,7 @@ function App() {
         });
 
         return merged.filter(product => {
+            if (!product.sortedPrices || product.sortedPrices.length === 0) return false;
             const name = product.commercialName.toLowerCase();
             return requiredTokens.every(req => name.includes(req));
         });
@@ -536,6 +548,7 @@ function App() {
         const sortedPrices = sortPricesByRecencyAndAmount(product.sortedPrices);
         return { ...product, sortedPrices };
       }).filter(product => {
+          if (!product.sortedPrices || product.sortedPrices.length === 0) return false;
           const name = product.commercialName.toLowerCase();
           return requiredTokens.every(req => name.includes(req));
       });
