@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { supabase } from './lib/supabase';
+import { trackBusqueda, trackClickFarmacia, trackCompartir } from './lib/analytics';
 import { formatGs } from './mockData';
 import { drugDictionary as localDrugDictionary } from './drugDictionary';
 import { MARCAS_LIMPIAS } from './data/marcasLimpias';
@@ -65,6 +66,16 @@ const sortPricesByRecencyAndAmount = (pricesList) => {
   recent.sort((a, b) => a.price - b.price);
   reference.sort((a, b) => a.price - b.price);
   return [...recent, ...reference];
+};
+
+const getCanonicalPharmacyName = (pharmacy) => {
+  const raw = (pharmacy?.id || pharmacy?.name || '').toLowerCase().replace('-', '_');
+  if (raw.includes('punto')) return 'Punto Farma';
+  if (raw.includes('farmacenter')) return 'Farmacenter';
+  if (raw.includes('catedral')) return 'Farmacias Catedral';
+  if (raw.includes('oliva')) return 'Farmaoliva';
+  if (raw.includes('total')) return 'Farmatotal';
+  return pharmacy?.name || 'Desconocida';
 };
 
 function App() {
@@ -532,6 +543,7 @@ function App() {
       if (initialResults.length > 0) {
         setResults(initialResults);
         setIsLoading(false); // <--- Los resultados se ven INMEDIATAMENTE!
+        trackBusqueda(rawTerm, initialResults.length);
       }
 
       // 2. En segundo plano: esperar la búsqueda en vivo de Catedral, Farmaoliva y Farmatotal
@@ -552,10 +564,13 @@ function App() {
       // Si no había ningún producto en Supabase, esperar a que termine el live search antes de apagar isLoading
       if (initialResults.length === 0) {
         const liveData = await liveSearchPromise;
+        let finalCount = 0;
         if (liveData && liveData.results && liveData.results.length > 0) {
           const merged = mergeLiveDataToResults(liveData.results);
           setResults(merged);
+          finalCount = merged ? merged.length : 0;
         }
+        trackBusqueda(rawTerm, finalCount);
         setIsLoading(false);
         setIsLiveSearchPending(false);
       }
@@ -1319,6 +1334,10 @@ function App() {
                         const baseUrl = domains[priceEntry.pharmacy.id] || 'https://';
                         const mockUrl = `${baseUrl}${encodeURIComponent(product.commercialName)}`;
                         const finalUrl = priceEntry.url || mockUrl;
+                        const pharmacyName = getCanonicalPharmacyName(priceEntry.pharmacy);
+                        const formattedPriceNumber = new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(Number(priceEntry.price) || 0);
+                        const whatsappText = `Encontré ${product.commercialName} a Gs. ${formattedPriceNumber} en ${pharmacyName} con Kura 👉 kura.com.py`;
+                        const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(whatsappText)}`;
 
                         return (
                           <div key={product.id + '-' + priceEntry.pharmacy.id + '-' + idx} className="result-card-v2">
@@ -1355,15 +1374,7 @@ function App() {
                               <div className="result-pharmacy-header">
                                 <div className="result-pharmacy-name">
                                   <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
-                                  {(() => {
-                                    const raw = (priceEntry.pharmacy.name || priceEntry.pharmacy.id || '').toLowerCase().replace('-', '_');
-                                    if (raw.includes('punto')) return 'Punto Farma';
-                                    if (raw.includes('farmacenter')) return 'Farmacenter';
-                                    if (raw.includes('catedral')) return 'Farmacias Catedral';
-                                    if (raw.includes('oliva')) return 'Farmaoliva';
-                                    if (raw.includes('total')) return 'Farmatotal';
-                                    return priceEntry.pharmacy.name;
-                                  })()}
+                                  {pharmacyName}
                                 </div>
                                 {isBestPrice && (
                                   <span className="result-badge-best">
@@ -1387,10 +1398,37 @@ function App() {
                                   </span>
                                 )}
                               </div>
-                              <a href={finalUrl} target="_blank" rel="noopener noreferrer" className="result-btn-action" style={{ textDecoration: 'none' }} onClick={() => handleProductClick(product.commercialName, product)}>
-                                Ir a la farmacia
-                                <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
-                              </a>
+                              <div className="result-actions-stack">
+                                <a
+                                  href={finalUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="result-btn-action"
+                                  style={{ textDecoration: 'none' }}
+                                  onClick={() => {
+                                    handleProductClick(product.commercialName, product);
+                                    trackClickFarmacia({
+                                      farmacia: pharmacyName,
+                                      producto: product.commercialName,
+                                      precio: priceEntry.price,
+                                    });
+                                  }}
+                                >
+                                  Ir a la farmacia
+                                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+                                </a>
+                                <a
+                                  href={whatsappUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="result-btn-whatsapp"
+                                  style={{ textDecoration: 'none' }}
+                                  onClick={() => trackCompartir({ producto: product.commercialName, medio: 'whatsapp' })}
+                                >
+                                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"/></svg>
+                                  Compartir por WhatsApp
+                                </a>
+                              </div>
                             </div>
                           </div>
                         );
