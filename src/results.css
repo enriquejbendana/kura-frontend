@@ -253,3 +253,20 @@
   background-color: #f0fdf4;
   border-color: #86efac;
 }
+
+.result-link-puntofarma {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #1b64d1;
+  text-decoration: none;
+  width: fit-content;
+  transition: color 0.2s;
+}
+.result-link-puntofarma:hover {
+  color: #1550a6;
+  text-decoration: underline;
+}

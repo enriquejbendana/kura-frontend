@@ -1333,6 +1333,10 @@ function App() {
                     const hasExactMatches = exactMatches.length > 0;
                     
                     const renderProductCard = (product) => {
+                      const hasPuntoFarmaPrice = product.sortedPrices.some(
+                        p => getCanonicalPharmacyName(p.pharmacy) === 'Punto Farma' && isPriceVisible(p.updatedAt)
+                      );
+                      const puntoFarmaFallbackUrl = `https://www.puntofarma.com.py/buscar?s=${encodeURIComponent(product.commercialName)}`;
                       return product.sortedPrices.map((priceEntry, idx) => {
                         const isRecent = isPriceRecent(priceEntry.updatedAt);
                         const isBestPrice = isRecent && idx === 0;
@@ -1381,6 +1385,21 @@ function App() {
                                   })()}
                                 </div>
                               </div>
+                              {!hasPuntoFarmaPrice && idx === 0 && (
+                                <a
+                                  href={puntoFarmaFallbackUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="result-link-puntofarma"
+                                  onClick={() => trackClickFarmacia({
+                                    farmacia: 'Punto Farma',
+                                    producto: product.commercialName,
+                                    precio: 0,
+                                  })}
+                                >
+                                  Ver precio en Punto Farma ↗
+                                </a>
+                              )}
                             </div>
 
                             <div className="result-price-card">
