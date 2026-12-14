@@ -64,8 +64,20 @@ const isPriceVisible = (dateString) => {
 const sortPricesByRecencyAndAmount = (pricesList) => {
   const recent = [];
   const reference = [];
+  const estimated = [];
+  const hasEstimatedPf = pricesList.some(p => p.isEstimated || p.pharmacy?.id === 'punto_farma_est');
+
   pricesList.forEach(p => {
+    const isEst = !!(p.isEstimated || p.pharmacy?.id === 'punto_farma_est');
+    if (isEst) {
+      estimated.push({ ...p, isEstimated: true });
+      return;
+    }
     if (!isPriceVisible(p.updatedAt)) return;
+    // Si ya tenemos precio estimado de Punto Farma, ocultar el precio viejo (>7 días) de Punto Farma para no duplicar
+    const pid = (p.pharmacy?.id || '').toLowerCase().replace('-', '_');
+    if (hasEstimatedPf && pid === 'punto_farma' && !isPriceRecent(p.updatedAt)) return;
+
     if (isPriceRecent(p.updatedAt)) {
       recent.push(p);
     } else {
@@ -74,7 +86,8 @@ const sortPricesByRecencyAndAmount = (pricesList) => {
   });
   recent.sort((a, b) => a.price - b.price);
   reference.sort((a, b) => a.price - b.price);
-  return [...recent, ...reference];
+  estimated.sort((a, b) => a.price - b.price);
+  return [...recent, ...reference, ...estimated];
 };
 
 const getCanonicalPharmacyName = (pharmacy) => {
@@ -85,6 +98,64 @@ const getCanonicalPharmacyName = (pharmacy) => {
   if (raw.includes('oliva')) return 'Farmaoliva';
   if (raw.includes('total')) return 'Farmatotal';
   return pharmacy?.name || 'Desconocida';
+};
+
+const buildShortSearchQuery = (commercialName) => {
+  const clean = (commercialName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[–—-]/g, ' ')
+    .replace(/[^a-zA-Z0-9.,/\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const tokens = clean.split(' ').filter(Boolean);
+  if (tokens.length === 0) return '';
+  const brand = tokens[0].toLowerCase();
+
+  const concMatch = clean.match(/\b(\d+(?:[.,]\d+)?)(?:\/\d+(?:[.,]\d+)?)?\s*(mg|mcg|g|gr|ml|ui|%)\b/i);
+  if (concMatch) {
+    const num = concMatch[1];
+    const unit = concMatch[2].toLowerCase();
+    if (unit === 'g' || unit === 'gr') return `${brand} ${num}g`;
+    return `${brand} ${num}`;
+  }
+
+  if (tokens[1] && /^\d{1,4}$/.test(tokens[1])) {
+    return `${brand} ${tokens[1]}`;
+  }
+
+  const skipSecond = new Set(['caja', 'cont', 'frasco', 'blister', 'de', 'con', 'por', 'x', 'comprimidos', 'capsulas', 'jarabe', 'crema']);
+  if (tokens[1] && !skipSecond.has(tokens[1].toLowerCase())) {
+    return `${brand} ${tokens[1].toLowerCase()}`;
+  }
+  return brand;
+};
+
+const DAY_NAMES_ES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+
+const getTodayBestBankDiscount = (alianzas, targetPharmacyId) => {
+  const today = new Date().getDay();
+  const matches = (alianzas || []).filter(o => {
+    if (o.category !== 'bancos') return false;
+    const pid = (o.pharmacyId || o.pharmacy || '').toLowerCase().replace('-', '_').replace(/\s+/g, '_');
+    const isTarget = pid === targetPharmacyId || (targetPharmacyId === 'punto_farma' && pid.includes('punto'));
+    return isTarget && Array.isArray(o.dayIds) && o.dayIds.includes(today);
+  });
+  if (matches.length === 0) return null;
+
+  const withPct = matches.map(m => {
+    const pctMatch = String(m.discount || '').match(/(\d+)\s*%/);
+    const maxPct = pctMatch ? parseInt(pctMatch[1], 10) : 0;
+    const isSpecificDay = (m.dayIds || []).length < 7;
+    return { ...m, maxPct, isSpecificDay };
+  }).filter(m => m.maxPct > 0);
+
+  if (withPct.length === 0) return null;
+  withPct.sort((a, b) => {
+    if (b.maxPct !== a.maxPct) return b.maxPct - a.maxPct;
+    return (b.isSpecificDay ? 1 : 0) - (a.isSpecificDay ? 1 : 0);
+  });
+  return { ...withPct[0], dayName: DAY_NAMES_ES[today] };
 };
 
 function App() {
@@ -200,7 +271,8 @@ function App() {
             bank: d.bank,
             bankColor: d.bank_color,
             bankHighlight: d.bank_highlight,
-            pharmacy: d.pharmacy_id,
+            pharmacyId: d.pharmacy_id,
+            pharmacy: getCanonicalPharmacyName({ id: d.pharmacy_id, name: d.pharmacy_id }),
             pharmacyColor: d.pharmacy_color,
             discount: d.discount,
             type: d.type,
@@ -420,6 +492,7 @@ function App() {
            }
            const phMap = {
              'punto_farma': 'Punto Farma',
+             'punto_farma_est': 'Punto Farma',
              'punto-farma': 'Punto Farma',
              'farmacenter': 'Farmacenter',
              'catedral': 'Farmacias Catedral',
@@ -428,6 +501,7 @@ function App() {
            };
            const pidKey = (p.pharmacy_id || '').toLowerCase().replace('-', '_');
            const cleanPhName = phMap[pidKey] || p.pharmacy_id;
+           const isEstimated = pidKey === 'punto_farma_est';
 
            grouped[p.commercial_name].prices.push({
                pharmacy: {
@@ -436,9 +510,11 @@ function App() {
                  class: pidKey
                },
                price: p.price,
+               originalPrice: p.original_price || null,
+               isEstimated,
                originalName: p.commercial_name,
                url: null,
-                updatedAt: p.updated_at
+               updatedAt: p.updated_at
            });
         });
         rawData = Object.values(grouped);
@@ -522,14 +598,15 @@ function App() {
           // Deduplicar precios visibles (<= 30 días) por farmacia, priorizando recientes y luego menor precio
           const uniquePrices = {};
           product.sortedPrices.forEach(p => {
-             if (!isPriceVisible(p.updatedAt)) return;
+             const isEst = !!(p.isEstimated || p.pharmacy?.id === 'punto_farma_est');
+             if (!isEst && !isPriceVisible(p.updatedAt)) return;
              // Normalizar el ID de la farmacia para evitar duplicados por guiones o espacios
              const pid = p.pharmacy.id.toLowerCase().replace('-', '_');
              const existing = uniquePrices[pid];
-             const pRecent = isPriceRecent(p.updatedAt);
-             const existingRecent = existing ? isPriceRecent(existing.updatedAt) : false;
+             const pRecent = !isEst && isPriceRecent(p.updatedAt);
+             const existingRecent = existing && !existing.isEstimated ? isPriceRecent(existing.updatedAt) : false;
              if (!existing || (pRecent && !existingRecent) || (pRecent === existingRecent && existing.price > p.price)) {
-                 uniquePrices[pid] = { ...p, pharmacy: { ...p.pharmacy, id: pid, class: pid } };
+                 uniquePrices[pid] = { ...p, isEstimated: isEst, pharmacy: { ...p.pharmacy, id: pid, class: pid } };
              }
           });
           const sortedPrices = sortPricesByRecencyAndAmount(Object.values(uniquePrices));
@@ -664,8 +741,15 @@ function App() {
     }
 
     // 2. Luego se aplica el ordenamiento secundario (Precio, Nombre, etc.)
-    if (sortBy === 'price_asc') return a.sortedPrices[0].price - b.sortedPrices[0].price;
-    if (sortBy === 'price_desc') return b.sortedPrices[0].price - a.sortedPrices[0].price;
+    // Los precios estimados NO participan en el orden por precio: siempre van después de los precios reales
+    if (sortBy === 'price_asc' || sortBy === 'price_desc') {
+      const realA = a.sortedPrices.find(p => !p.isEstimated);
+      const realB = b.sortedPrices.find(p => !p.isEstimated);
+      if (realA && !realB) return -1;
+      if (!realA && realB) return 1;
+      if (!realA && !realB) return 0;
+      return sortBy === 'price_asc' ? realA.price - realB.price : realB.price - realA.price;
+    }
     if (sortBy === 'name_asc') return a.commercialName.localeCompare(b.commercialName);
     if (sortBy === 'content_desc') return extractContentQuantity(b.commercialName) - extractContentQuantity(a.commercialName);
     if (sortBy === 'pharmacy') {
@@ -1140,7 +1224,7 @@ function App() {
               <div className="promos-grid" style={{ display: 'flex', gap: '1.5rem', overflowX: 'auto', paddingBottom: '0.5rem' }}>
                 {(() => {
                   const today = new Date().getDay();
-                  const promosHoy = alianzasDescuentos.filter(o => o.category === 'bancos' && o.dayIds.includes(today)).slice(0, 3);
+                  const promosHoy = alianzasDescuentos.filter(o => o.category === 'bancos' && Array.isArray(o.dayIds) && o.dayIds.includes(today)).slice(0, 4);
                   if (promosHoy.length === 0) {
                      return <p style={{ color: 'var(--text-muted)' }}>No hay promociones bancarias cargadas para hoy.</p>;
                   }
@@ -1157,6 +1241,9 @@ function App() {
                   ));
                 })()}
               </div>
+              <p style={{ margin: '0.5rem 0 0', fontSize: '0.75rem', color: 'var(--text-muted)', textAlign: 'right' }}>
+                Fuente: <a href="https://descuentospy.com" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--primary)', textDecoration: 'underline' }}>DescuentosPY</a>
+              </p>
             </div>
           )}
 
@@ -1332,16 +1419,20 @@ function App() {
                     const relatedMatches = sortedResults.filter(p => p.relevanceScore > 1);
                     const hasExactMatches = exactMatches.length > 0;
                     
+                    const todayPfBankPromo = getTodayBestBankDiscount(alianzasDescuentos, 'punto_farma');
                     const renderProductCard = (product) => {
-                      const hasPuntoFarmaPrice = product.sortedPrices.some(
-                        p => getCanonicalPharmacyName(p.pharmacy) === 'Punto Farma' && isPriceVisible(p.updatedAt)
+                      const hasPuntoFarmaEntry = product.sortedPrices.some(
+                        p => getCanonicalPharmacyName(p.pharmacy) === 'Punto Farma' && (p.isEstimated || isPriceVisible(p.updatedAt))
                       );
-                      const puntoFarmaFallbackUrl = `https://www.puntofarma.com.py/buscar?s=${encodeURIComponent(product.commercialName)}`;
+                      const shortPfQuery = buildShortSearchQuery(product.commercialName);
+                      const puntoFarmaShortUrl = `https://www.puntofarma.com.py/buscar?s=${encodeURIComponent(shortPfQuery || product.commercialName)}`;
                       return product.sortedPrices.map((priceEntry, idx) => {
-                        const isRecent = isPriceRecent(priceEntry.updatedAt);
-                        const isBestPrice = isRecent && idx === 0;
+                        const isEstimated = !!(priceEntry.isEstimated || priceEntry.pharmacy?.id === 'punto_farma_est');
+                        const isRecent = !isEstimated && isPriceRecent(priceEntry.updatedAt);
+                        const isBestPrice = !isEstimated && isRecent && idx === 0;
                         const domains = {
                           'punto_farma': 'https://www.puntofarma.com.py/buscar?s=',
+                          'punto_farma_est': 'https://www.puntofarma.com.py/buscar?s=',
                           'punto-farma': 'https://www.puntofarma.com.py/buscar?s=',
                           'farmacenter': 'https://www.farmacenter.com.py/catalogo?q=',
                           'catedral': 'https://www.farmaciacatedral.com.py/buscador?q=',
@@ -1349,12 +1440,23 @@ function App() {
                           'farmatotal': 'https://www.farmatotal.com.py/?post_type=product&s='
                         };
                         const baseUrl = domains[priceEntry.pharmacy.id] || 'https://';
-                        const mockUrl = `${baseUrl}${encodeURIComponent(product.commercialName)}`;
+                        const mockUrl = (priceEntry.pharmacy.id === 'punto_farma' || priceEntry.pharmacy.id === 'punto_farma_est' || priceEntry.pharmacy.id === 'punto-farma')
+                          ? puntoFarmaShortUrl
+                          : `${baseUrl}${encodeURIComponent(product.commercialName)}`;
                         const finalUrl = priceEntry.url || mockUrl;
                         const pharmacyName = getCanonicalPharmacyName(priceEntry.pharmacy);
                         const formattedPriceNumber = new Intl.NumberFormat('es-PY', { maximumFractionDigits: 0 }).format(Number(priceEntry.price) || 0);
-                        const whatsappText = `Encontré ${product.commercialName} a Gs. ${formattedPriceNumber} en ${pharmacyName} con Kura 👉 kura.com.py`;
+                        const whatsappText = isEstimated
+                          ? `Encontré ${product.commercialName} a Gs. ${formattedPriceNumber} (precio estimado) en ${pharmacyName} con Kura 👉 kura.com.py`
+                          : `Encontré ${product.commercialName} a Gs. ${formattedPriceNumber} en ${pharmacyName} con Kura 👉 kura.com.py`;
                         const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(whatsappText)}`;
+                        const pfListPrice = Number(priceEntry.originalPrice) || 0;
+                        const pfFactor = pfListPrice > 0 ? Number(priceEntry.price) / pfListPrice : 0;
+                        const showQrCoopUniv = isEstimated && pfListPrice > 0 && pfFactor >= 0.80;
+                        const qrCoopUnivPrice = showQrCoopUniv ? Math.round(pfListPrice * 0.70) : null;
+                        const todayPfPromoPrice = (isEstimated && todayPfBankPromo && pfListPrice > 0 && pfFactor >= 0.80)
+                          ? Math.round(pfListPrice * (1 - todayPfBankPromo.maxPct / 100))
+                          : null;
 
                         return (
                           <div key={product.id + '-' + priceEntry.pharmacy.id + '-' + idx} className="result-card-v2">
@@ -1385,9 +1487,9 @@ function App() {
                                   })()}
                                 </div>
                               </div>
-                              {!hasPuntoFarmaPrice && idx === 0 && (
+                              {!hasPuntoFarmaEntry && idx === 0 && (
                                 <a
-                                  href={puntoFarmaFallbackUrl}
+                                  href={puntoFarmaShortUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
                                   className="result-link-puntofarma"
@@ -1414,7 +1516,12 @@ function App() {
                                     Mejor precio
                                   </span>
                                 )}
-                                {!isRecent && (
+                                {isEstimated && (
+                                  <span className="result-badge-estimated">
+                                    Precio estimado
+                                  </span>
+                                )}
+                                {!isEstimated && !isRecent && (
                                   <span className="result-badge-ref" style={{ background: '#fef3c7', color: '#92400e', border: '1px solid #fde68a', borderRadius: '4px', padding: '2px 6px', fontSize: '11px', display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 500 }}>
                                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
                                     Precio de referencia
@@ -1422,14 +1529,43 @@ function App() {
                                 )}
                               </div>
                               <div className="result-price-main">{formatGs(priceEntry.price)}</div>
-                              <div>
-                                <span className="result-badge-pill">Precio por presentación</span>
-                                {!isRecent && (
-                                  <span style={{ display: 'block', fontSize: '11px', color: '#b45309', marginTop: '4px', fontStyle: 'italic' }}>
-                                    Precio de referencia, puede haber cambiado
-                                  </span>
-                                )}
-                              </div>
+                              {isEstimated ? (
+                                <div style={{ width: '100%' }}>
+                                  {showQrCoopUniv && (
+                                    <div className="result-pf-qr-box">
+                                      Con QR Cooperativa Universitaria
+                                      <strong>{formatGs(qrCoopUnivPrice)}</strong>
+                                    </div>
+                                  )}
+                                  {todayPfBankPromo && (
+                                    <div className="result-pf-day-promo">
+                                      Hoy {todayPfBankPromo.dayName}: <strong>{todayPfBankPromo.discount}</strong> con {todayPfBankPromo.bank}
+                                      {todayPfPromoPrice ? ` (desde ${formatGs(todayPfPromoPrice)})` : ''}
+                                      <br />
+                                      <a
+                                        href="https://descuentospy.com/comercio/punto-farma/"
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="result-dpy-source"
+                                      >
+                                        Fuente: DescuentosPY
+                                      </a>
+                                    </div>
+                                  )}
+                                  <p className="result-pf-help">
+                                    Estimado a partir del precio de lista y los descuentos habituales de la cadena.
+                                  </p>
+                                </div>
+                              ) : (
+                                <div>
+                                  <span className="result-badge-pill">Precio por presentación</span>
+                                  {!isRecent && (
+                                    <span style={{ display: 'block', fontSize: '11px', color: '#b45309', marginTop: '4px', fontStyle: 'italic' }}>
+                                      Precio de referencia, puede haber cambiado
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                               <div className="result-actions-stack">
                                 <a
                                   href={finalUrl}
@@ -1446,8 +1582,12 @@ function App() {
                                     });
                                   }}
                                 >
-                                  Ir a la farmacia
-                                  <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+                                  {isEstimated ? 'Confirmá en su sitio ↗' : (
+                                    <>
+                                      Ir a la farmacia
+                                      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+                                    </>
+                                  )}
                                 </a>
                                 <a
                                   href={whatsappUrl}
@@ -1923,7 +2063,11 @@ function App() {
           <div className="tab-content" style={{ animation: 'fadeIn 0.3s' }}>
             <div style={{ marginBottom: '3rem', textAlign: 'center' }}>
               <h2 style={{ color: 'var(--text)', fontSize: '2.5rem', marginBottom: '0.5rem', fontWeight: 800 }}>Radar de <span style={{ color: 'var(--error)' }}>Beneficios</span> 💳</h2>
-              <p style={{ color: 'var(--text-muted)', fontSize: '1.1rem' }}>Maximizá tus ahorros aprovechando alianzas con tarjetas, seguros, cooperativas y días especiales de cada cadena.</p>
+              <p style={{ color: 'var(--text-muted)', fontSize: '1.1rem', marginBottom: '0.4rem' }}>Maximizá tus ahorros aprovechando alianzas con tarjetas, seguros, cooperativas y días especiales de cada cadena.</p>
+              <p style={{ color: 'var(--text-muted)', fontSize: '0.85rem', margin: 0 }}>
+                Descuentos bancarios actualizados semanalmente · Fuente:{' '}
+                <a href="https://descuentospy.com" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--primary)', fontWeight: 600, textDecoration: 'underline' }}>DescuentosPY</a>
+              </p>
             </div>
 
             {/* Filtros de Categoría (Perfil de Ahorro) - Glassmorphism */}
