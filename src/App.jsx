@@ -1475,16 +1475,27 @@ function App() {
 
                               <div className="result-icons-row">
                                 <div className="result-icon-item">
-                                  <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                                  {(() => {
-                                    const dateInfo = formatUpdateDate(priceEntry.updatedAt);
-                                    return (
+                                  {isEstimated ? (
+                                    <>
+                                      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
                                       <div className="result-icon-text-block">
-                                        <span className="result-icon-title">{dateInfo.title}</span>
-                                        <span className="result-icon-sub">{dateInfo.sub}</span>
+                                        <span className="result-icon-title">Estimado</span>
                                       </div>
-                                    );
-                                  })()}
+                                    </>
+                                  ) : (
+                                    <>
+                                      <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                                      {(() => {
+                                        const dateInfo = formatUpdateDate(priceEntry.updatedAt);
+                                        return (
+                                          <div className="result-icon-text-block">
+                                            <span className="result-icon-title">{dateInfo.title}</span>
+                                            <span className="result-icon-sub">{dateInfo.sub}</span>
+                                          </div>
+                                        );
+                                      })()}
+                                    </>
+                                  )}
                                 </div>
                               </div>
                               {!hasPuntoFarmaEntry && idx === 0 && (
@@ -1537,7 +1548,7 @@ function App() {
                                       <strong>{formatGs(qrCoopUnivPrice)}</strong>
                                     </div>
                                   )}
-                                  {todayPfBankPromo && (
+                                  {todayPfBankPromo && pfFactor >= 0.80 && (
                                     <div className="result-pf-day-promo">
                                       Hoy {todayPfBankPromo.dayName}: <strong>{todayPfBankPromo.discount}</strong> con {todayPfBankPromo.bank}
                                       {todayPfPromoPrice ? ` (desde ${formatGs(todayPfPromoPrice)})` : ''}
